@@ -28,6 +28,39 @@ upsert_env()
     mv -f "$tmp" "$file"
 }
 
+# Add a KEY=VALUE entry only when it is absent. Used for the TRIM_* variables
+# that App Center injects into docker-compose but does not write into .env on a
+# fresh install. Never overwrite a user-edited value on upgrade.
+ensure_env()
+{
+    local file="$1"
+    local key="$2"
+    local value="$3"
+
+    if [ -f "$file" ] && grep -q "^${key}=" "$file"; then
+        return
+    fi
+    printf '%s=%s\n' "$key" "$value" >> "$file"
+}
+
+# App Center recreates the compose containers before upgrade_callback runs, so
+# they can be created against compose defaults (DB_PASSWORD=immich) while the
+# restored .env carries the real password. Recreate again once .env is final.
+recreate_containers()
+{
+    local compose="${TRIM_APPDEST}/docker/docker-compose.yaml"
+    [ -f "$compose" ] || return 0
+
+    export TRIM_PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/${TRIM_APPNAME}}"
+    export TRIM_SERVICE_PORT="${TRIM_SERVICE_PORT:-${wizard_port:-2283}}"
+    export DOCKER_MIRROR="${DOCKER_MIRROR:-}"
+
+    /usr/bin/docker compose -p "${TRIM_APPNAME}" \
+        -f "$compose" \
+        --project-directory "$(dirname "$compose")" \
+        up -d --force-recreate
+}
+
 service_postinst() {
     local env_file="${TRIM_APPDEST}/docker/.env"
     local db_pass_file="${TRIM_PKGVAR}/.db_password"
@@ -50,11 +83,24 @@ service_postinst() {
         mkdir -p "${wizard_upload_dir}" 2>/dev/null || true
     fi
 
+    # docker-compose.yaml interpolates these directly. App Center exports them
+    # when it starts the project but does not persist them, so a fresh install
+    # ends up with a .env containing only DB_PASSWORD and an unrecreatable
+    # compose file. Seed them once; preserve them on later upgrades.
+    ensure_env "$env_file" TRIM_PKGVAR "$TRIM_PKGVAR"
+    ensure_env "$env_file" TRIM_SERVICE_PORT "${wizard_port:-${TRIM_SERVICE_PORT:-2283}}"
+    ensure_env "$env_file" DOCKER_MIRROR "${DOCKER_MIRROR:-}"
+    ensure_env "$env_file" UPLOAD_LOCATION "${wizard_upload_dir:-${TRIM_PKGVAR}/upload}"
+
     chmod 600 "$env_file"
     install_log "Updated docker .env (existing keys preserved)"
 
     # Create default directories
     mkdir -p "${TRIM_PKGVAR}/upload" "${TRIM_PKGVAR}/postgres" 2>/dev/null || true
+
+    # The daemon may have created the containers just before this callback.
+    # Bring them up again now that .env is complete.
+    recreate_containers
 }
 
 service_preupgrade() {
@@ -85,6 +131,9 @@ service_postupgrade() {
     if [ -f "$PORT_SAVE" ]; then
         apply_port "$(cat "$PORT_SAVE")"
     fi
+    # service_restore has just put the preserved .env back. Recreate the
+    # containers so their DB_PASSWORD matches the database again.
+    recreate_containers
 }
 
 service_postconfig() {
