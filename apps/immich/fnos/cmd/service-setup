@@ -1,35 +1,57 @@
 #!/bin/bash
 # Immich Docker app — wizard integration + auto DB password
 
+# Update one KEY=VALUE entry in a dotenv file without touching the rest.
+# Immich upgrades must preserve TRIM_PKGVAR / TRIM_SERVICE_PORT / DOCKER_MIRROR
+# that are written outside this package; truncating .env used to reset them
+# and broke the database password (28P01).
+upsert_env()
+{
+    local file="$1"
+    local key="$2"
+    local value="$3"
+    local tmp="${file}.tmp.$$"
+
+    if [ -f "$file" ]; then
+        awk -v k="$key" -v v="$value" '
+            $0 ~ "^" k "=" {
+                if (!done) { print k "=" v; done = 1 }
+                next
+            }
+            { print }
+            END { if (!done) print k "=" v }
+        ' "$file" > "$tmp"
+    else
+        printf '%s=%s\n' "$key" "$value" > "$tmp"
+    fi
+
+    mv -f "$tmp" "$file"
+}
+
 service_postinst() {
     local env_file="${TRIM_APPDEST}/docker/.env"
-    local need_env=false
-
-    : > "$env_file"
-
-    # Auto-generate DB password on first install
     local db_pass_file="${TRIM_PKGVAR}/.db_password"
+
+    # Auto-generate DB password on first install; reuse it on upgrades so the
+    # postgres container keeps accepting the same credentials.
     if [ ! -f "$db_pass_file" ]; then
         head -c 32 /dev/urandom | base64 | tr -d '/+=' | head -c 24 > "$db_pass_file"
         chmod 600 "$db_pass_file"
     fi
     local db_pass
     db_pass=$(cat "$db_pass_file")
-    echo "DB_PASSWORD=${db_pass}" >> "$env_file"
-    need_env=true
 
-    # Write wizard upload dir if provided
-    if [ -n "${wizard_upload_dir}" ]; then
-        echo "UPLOAD_LOCATION=${wizard_upload_dir}" >> "$env_file"
+    # Only touch the keys we own. Never truncate the file: upgrades must keep
+    # TRIM_PKGVAR, TRIM_SERVICE_PORT, DOCKER_MIRROR and any user edits.
+    upsert_env "$env_file" DB_PASSWORD "$db_pass"
+
+    if [ -n "${wizard_upload_dir:-}" ]; then
+        upsert_env "$env_file" UPLOAD_LOCATION "${wizard_upload_dir}"
         mkdir -p "${wizard_upload_dir}" 2>/dev/null || true
     fi
 
-    if [ "$need_env" = true ]; then
-        chmod 600 "$env_file"
-        install_log "Wrote docker .env with DB password and wizard values"
-    else
-        rm -f "$env_file"
-    fi
+    chmod 600 "$env_file"
+    install_log "Updated docker .env (existing keys preserved)"
 
     # Create default directories
     mkdir -p "${TRIM_PKGVAR}/upload" "${TRIM_PKGVAR}/postgres" 2>/dev/null || true
