@@ -1,3 +1,4 @@
+name: immich
 services:
   immich-server:
     image: ghcr.io/immich-app/immich-server:release
@@ -7,12 +8,13 @@ services:
     volumes:
       - ${UPLOAD_LOCATION:-${TRIM_PKGVAR:?}/upload}:/data
       - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - ${TRIM_PKGVAR}/db.env
     environment:
       - TZ=Asia/Shanghai
       - DB_HOSTNAME=immich-postgres
       - DB_PORT=5432
       - DB_USERNAME=postgres
-      - DB_PASSWORD=${DB_PASSWORD:-immich}
       - DB_DATABASE_NAME=immich
       - REDIS_HOSTNAME=immich-redis
     devices:
@@ -39,8 +41,9 @@ services:
   immich-postgres:
     image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
     container_name: immich-postgres
+    env_file:
+      - ${TRIM_PKGVAR}/db.env
     environment:
-      - POSTGRES_PASSWORD=${DB_PASSWORD:-immich}
       - POSTGRES_USER=postgres
       - POSTGRES_DB=immich
       - POSTGRES_INITDB_ARGS=--data-checksums

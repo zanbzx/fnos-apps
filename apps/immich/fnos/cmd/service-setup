@@ -28,15 +28,51 @@ upsert_env()
     mv -f "$tmp" "$file"
 }
 
+# The authoritative DB password lives in @appdata, which survives App Center
+# wiping the install directory during an upgrade. docker-compose reads it via
+# env_file before any package callback runs, so a user-chosen password still
+# reaches the recreated containers. The package .env stays as a readable mirror.
+DB_ENV_FILE="${TRIM_PKGVAR}/db.env"
+
+write_db_env()
+{
+    local pass="$1"
+    local tmp="${DB_ENV_FILE}.tmp.$$"
+    printf 'DB_PASSWORD=%s\nPOSTGRES_PASSWORD=%s\n' "$pass" "$pass" > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$DB_ENV_FILE"
+}
+
+resolve_db_pass()
+{
+    local pass=""
+    if [ -f "$DB_ENV_FILE" ]; then
+        pass=$(grep '^DB_PASSWORD=' "$DB_ENV_FILE" | head -1 | cut -d= -f2-)
+    fi
+    if [ -z "$pass" ] && [ -f "${TRIM_APPDEST}/docker/.env" ]; then
+        pass=$(grep '^DB_PASSWORD=' "${TRIM_APPDEST}/docker/.env" | head -1 | cut -d= -f2-)
+    fi
+    if [ -z "$pass" ]; then
+        pass=$(head -c 32 /dev/urandom | base64 | tr -d '/+=' | head -c 24)
+    fi
+    printf '%s' "$pass"
+}
+
+# install_init runs before App Center creates the compose containers.
+service_preinst()
+{
+    write_db_env "$(resolve_db_pass)"
+}
+
 service_postinst() {
     local env_file="${TRIM_APPDEST}/docker/.env"
 
-    # App Center creates the compose containers with the compose default
-    # (DB_PASSWORD=immich), not with values from this .env file. Generating a
-    # random password here made the file disagree with the running containers
-    # and produced 28P01 on the next manual compose recreation. Keep them in
-    # sync by using the same value.
-    local db_pass="immich"
+    # Use the password already persisted in @appdata (or the existing .env),
+    # never force a default. If the user edits .env, the next install/upgrade
+    # callback reads that value back into @appdata and the containers follow it.
+    local db_pass
+    db_pass=$(resolve_db_pass)
+    write_db_env "$db_pass"
 
     # Only touch the keys we own. Never truncate the file: upgrades must keep
     # TRIM_PKGVAR, TRIM_SERVICE_PORT, DOCKER_MIRROR and any user edits.
@@ -58,6 +94,9 @@ service_postinst() {
 }
 
 service_preupgrade() {
+    # Persist the chosen password before App Center wipes the install dir and
+    # recreates containers, so compose can read it from @appdata immediately.
+    write_db_env "$(resolve_db_pass)"
     if [ -f "${TRIM_APPDEST}/docker/.env" ]; then
         cp "${TRIM_APPDEST}/docker/.env" "${TRIM_PKGVAR}/.env.bak"
     fi
