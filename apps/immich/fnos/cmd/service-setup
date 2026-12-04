@@ -28,21 +28,6 @@ upsert_env()
     mv -f "$tmp" "$file"
 }
 
-# Add a KEY=VALUE entry only when it is absent. Used for the TRIM_* variables
-# that App Center injects into docker-compose but does not write into .env on a
-# fresh install. Never overwrite a user-edited value on upgrade.
-ensure_env()
-{
-    local file="$1"
-    local key="$2"
-    local value="$3"
-
-    if [ -f "$file" ] && grep -q "^${key}=" "$file"; then
-        return
-    fi
-    printf '%s=%s\n' "$key" "$value" >> "$file"
-}
-
 service_postinst() {
     local env_file="${TRIM_APPDEST}/docker/.env"
 
@@ -62,15 +47,9 @@ service_postinst() {
         mkdir -p "${wizard_upload_dir}" 2>/dev/null || true
     fi
 
-    # docker-compose.yaml interpolates these directly. App Center exports them
-    # when it starts the project but does not persist them, so a fresh install
-    # ends up with a .env containing only DB_PASSWORD and an unrecreatable
-    # compose file. Seed them once; preserve them on later upgrades.
-    ensure_env "$env_file" TRIM_PKGVAR "$TRIM_PKGVAR"
-    ensure_env "$env_file" TRIM_SERVICE_PORT "${wizard_port:-${TRIM_SERVICE_PORT:-2283}}"
-    ensure_env "$env_file" DOCKER_MIRROR "${DOCKER_MIRROR:-}"
-    ensure_env "$env_file" UPLOAD_LOCATION "${wizard_upload_dir:-${TRIM_PKGVAR}/upload}"
-
+    # TRIM_PKGVAR / TRIM_SERVICE_PORT / DOCKER_MIRROR are injected by App
+    # Center when it starts the compose project. Keep the package's default
+    # policy: do not write them here, but never truncate an existing value.
     chmod 600 "$env_file"
     install_log "Updated docker .env (existing keys preserved)"
 
