@@ -85,10 +85,20 @@ service_preupgrade() {
 }
 
 service_restore() {
-    if [ -f "${TRIM_PKGVAR}/.env.bak" ]; then
-        cp "${TRIM_PKGVAR}/.env.bak" "${TRIM_APPDEST}/docker/.env"
-        rm -f "${TRIM_PKGVAR}/.env.bak"
-    fi
+    local env_file="${TRIM_APPDEST}/docker/.env"
+    local bak="${TRIM_PKGVAR}/.env.bak"
+    [ -f "$bak" ] || return 0
+
+    # service_postinst has already written the authoritative keys. Copy back
+    # only entries that are missing, so a stale DB_PASSWORD in the backup
+    # cannot overwrite the value the new package just synchronized.
+    while IFS='=' read -r key value; do
+        [ -z "$key" ] && continue
+        case "$key" in \#*) continue ;; esac
+        grep -q "^${key}=" "$env_file" 2>/dev/null || \
+            printf '%s=%s\n' "$key" "$value" >> "$env_file"
+    done < "$bak"
+    rm -f "$bak"
 }
 
 COMPOSE_FILE="${TRIM_APPDEST}/docker/docker-compose.yaml"
