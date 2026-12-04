@@ -43,36 +43,15 @@ ensure_env()
     printf '%s=%s\n' "$key" "$value" >> "$file"
 }
 
-# App Center recreates the compose containers before upgrade_callback runs, so
-# they can be created against compose defaults (DB_PASSWORD=immich) while the
-# restored .env carries the real password. Recreate again once .env is final.
-recreate_containers()
-{
-    local compose="${TRIM_APPDEST}/docker/docker-compose.yaml"
-    [ -f "$compose" ] || return 0
-
-    export TRIM_PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/${TRIM_APPNAME}}"
-    export TRIM_SERVICE_PORT="${TRIM_SERVICE_PORT:-${wizard_port:-2283}}"
-    export DOCKER_MIRROR="${DOCKER_MIRROR:-}"
-
-    /usr/bin/docker compose -p "${TRIM_APPNAME}" \
-        -f "$compose" \
-        --project-directory "$(dirname "$compose")" \
-        up -d --force-recreate
-}
-
 service_postinst() {
     local env_file="${TRIM_APPDEST}/docker/.env"
-    local db_pass_file="${TRIM_PKGVAR}/.db_password"
 
-    # Auto-generate DB password on first install; reuse it on upgrades so the
-    # postgres container keeps accepting the same credentials.
-    if [ ! -f "$db_pass_file" ]; then
-        head -c 32 /dev/urandom | base64 | tr -d '/+=' | head -c 24 > "$db_pass_file"
-        chmod 600 "$db_pass_file"
-    fi
-    local db_pass
-    db_pass=$(cat "$db_pass_file")
+    # App Center creates the compose containers with the compose default
+    # (DB_PASSWORD=immich), not with values from this .env file. Generating a
+    # random password here made the file disagree with the running containers
+    # and produced 28P01 on the next manual compose recreation. Keep them in
+    # sync by using the same value.
+    local db_pass="immich"
 
     # Only touch the keys we own. Never truncate the file: upgrades must keep
     # TRIM_PKGVAR, TRIM_SERVICE_PORT, DOCKER_MIRROR and any user edits.
@@ -97,10 +76,6 @@ service_postinst() {
 
     # Create default directories
     mkdir -p "${TRIM_PKGVAR}/upload" "${TRIM_PKGVAR}/postgres" 2>/dev/null || true
-
-    # The daemon may have created the containers just before this callback.
-    # Bring them up again now that .env is complete.
-    recreate_containers
 }
 
 service_preupgrade() {
@@ -131,9 +106,6 @@ service_postupgrade() {
     if [ -f "$PORT_SAVE" ]; then
         apply_port "$(cat "$PORT_SAVE")"
     fi
-    # service_restore has just put the preserved .env back. Recreate the
-    # containers so their DB_PASSWORD matches the database again.
-    recreate_containers
 }
 
 service_postconfig() {
